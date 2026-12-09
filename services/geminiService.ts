@@ -1,9 +1,8 @@
 
-import { GoogleGenAI, GenerateContentResponse } from "@google/genai";
+import { callLlm, isLlmUnavailable, AI_UNAVAILABLE_MESSAGE } from './llmClient';
 import { TreeNode, HistoryStep, SiteContext } from '../types';
-import { GEMINI_MODEL_NAME } from '../constants';
 
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY }); 
+// AI calls go through the server proxy (api/llm.ts): no API key in the browser bundle.
 
 export const getAiExplanation = async (
   userQuery: string, 
@@ -13,7 +12,6 @@ export const getAiExplanation = async (
   currentNotes?: string,
   currentChecklist?: string[]
 ): Promise<string> => {
-  const model = GEMINI_MODEL_NAME;
   const responseLanguage = lang === 'es' ? 'Spanish' : 'English';
 
   const contextLines = [
@@ -62,40 +60,22 @@ Search grounding: Use Google Search to find specific regional pines management p
 IMPORTANT: You MUST respond in ${responseLanguage}.`;
   
   try {
-    const response: GenerateContentResponse = await ai.models.generateContent({
-        model: model,
-        contents: userQuery,
-        config: {
-            systemInstruction: systemInstruction,
-            tools: [{googleSearch: {}}],
-        }
+    // Google Search grounding (and its "Sources" list) has no free equivalent in the
+    // OpenAI-compatible providers, so answers no longer append web sources.
+    const response = await callLlm({
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: userQuery },
+      ],
     });
-    
-    let aiText = response.text;
-    if (aiText) {
-        const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks;
-        if (groundingChunks && groundingChunks.length > 0) {
-            const uniqueUris = new Set<string>();
-            const sources: string[] = [];
-            groundingChunks.forEach(chunk => {
-                if (chunk.web && chunk.web.uri && !uniqueUris.has(chunk.web.uri)) {
-                    uniqueUris.add(chunk.web.uri);
-                    sources.push(`- ${chunk.web.title || 'Untitled'}: ${chunk.web.uri}`);
-                }
-            });
-            const sourcesHeader = lang === 'es' ? "\n\nFuentes técnicas y oficiales:\n" : "\n\nTechnical and Official Sources:\n";
-            if (sources.length > 0) aiText += sourcesHeader + sources.join('\n');
-        }
-        return aiText;
-    }
-    return "Error formatting AI response.";
+    return response.text || "Error formatting AI response.";
   } catch (error) {
+    if (isLlmUnavailable(error)) return AI_UNAVAILABLE_MESSAGE[lang];
     return `Technical error: ${error instanceof Error ? error.message : 'Unknown service issue'}`;
   }
 };
 
 export const getAiSummaryFeedback = async (history: HistoryStep[], lang: 'en' | 'es', siteContext: SiteContext): Promise<string> => {
-  const model = GEMINI_MODEL_NAME;
   const responseLanguage = lang === 'es' ? 'Spanish' : 'English';
   
   const pathSummary = history.map((step, i) => {
@@ -130,13 +110,15 @@ DIAGNOSTIC PATH TAKEN:
 ${pathSummary}`;
 
   try {
-    const response: GenerateContentResponse = await ai.models.generateContent({
-        model: model,
-        contents: "Generate my Strategic Action Plan based on this diagnostic audit.",
-        config: { systemInstruction }
+    const response = await callLlm({
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: "Generate my Strategic Action Plan based on this diagnostic audit." },
+      ],
     });
     return response.text || "Summary generation failed.";
   } catch (error) {
+    if (isLlmUnavailable(error)) return AI_UNAVAILABLE_MESSAGE[lang];
     return "Service error while generating final report.";
   }
 };
